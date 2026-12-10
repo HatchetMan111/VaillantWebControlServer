@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Mock: tar – OVA-Inhaltsliste (`-tf`) und Einzeldatei-Extraktion (`-xf … -C dir member`).
+set -uo pipefail
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+mkdir -p "$STATE"
+echo "tar $*" >> "$STATE/tar-calls.log"
+
+mode="" dest="" member="" archive=""
+args=("$@")
+i=0
+while [[ $i -lt ${#args[@]} ]]; do
+    a="${args[$i]}"
+    case "$a" in
+        -tf) mode="list" ;;
+        -xf) mode="extract" ;;
+        -C) dest="${args[$((i+1))]:-}"; i=$((i+1)) ;;
+        *.ova)
+            archive="$a"
+            # letztes Argument ohne -C-Wert ist bei -xf das Member
+            if [[ "$mode" == "extract" ]]; then
+                last="${args[-1]}"
+                [[ "$last" != "$archive" ]] && member="$last"
+            fi
+            ;;
+    esac
+    i=$((i+1))
+done
+
+if [[ "$mode" == "list" ]]; then
+    printf 'Webcontrol.ovf\nWebcontrol-disk001.vmdk\nWebcontrol.mf\n'
+    exit 0
+fi
+if [[ "$mode" == "extract" && -n "$dest" && -n "$member" ]]; then
+    mkdir -p "$dest"
+    printf 'fake-vmdk-inhalt\n' > "$dest/$member"
+    exit 0
+fi
+echo "mock-tar: nicht unterstützter Aufruf: $*" >&2
+exit 64

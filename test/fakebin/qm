@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Mock: qm (Proxmox-VM-Toolkit) – state-basiert für den Test-Harness.
+# State: $HARNESS_STATE/vms/<id>          = "status name ip"
+#        $HARNESS_STATE/vms/<id>.mac      = MAC-Adresse
+#        $HARNESS_STATE/qm-create-<id>.args / qm-set-<id>.args = Argumente
+set -uo pipefail
+
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+LOG="$STATE/qm-calls.log"
+mkdir -p "$STATE/vms"
+: >> "$LOG"
+
+log_call() { echo "qm $*" >> "$LOG"; }
+vm_field() { awk -v f="$2" '{print $f}' "$1"; }
+
+cmd="${1:-}"
+[[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+    list)
+        echo "VMID Name       Status    Mem(MB) Uptime(Mins)"
+        for f in "$STATE"/vms/[0-9]*; do
+            [[ -e "$f" && -f "$f" ]] || continue
+            id=$(basename "$f")
+            echo "$id  $(vm_field "$f" 2)   $(vm_field "$f" 1)   4096  12"
+        done
+        ;;
+    status)
+        id="${1:?id fehlt}"; log_call status "$id"
+        f="$STATE/vms/$id"
+        [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
+        echo "status: $(vm_field "$f" 1)"
+        ;;
+    create)
+        id="${1:?id fehlt}"; shift
+        log_call create "$id" "$@"
+        echo "$*" > "$STATE/qm-create-$id.args"
+        if [[ "${HARNESS_FAIL_CREATE:-0}" == "1" ]]; then
+            echo "mock-qm: create fehlgeschlagen (HARNESS_FAIL_CREATE=1)" >&2
+            exit 9
+        fi
+        hn=$(awk '$1=="--name" {print $2}' "$STATE/qm-create-$id.args")
+        mac=$(echo "$*" | sed -n 's/.*macaddr=\([^, ]*\).*/\1/p')
+        printf 'stopped %s 10.0.0.42\n' "$hn" > "$STATE/vms/$id"
+        [[ -n "$mac" ]] && echo "$mac" > "$STATE/vms/$id.mac"
+        ;;
+    importdisk)
+        id="${1:?id fehlt}"; shift
+        log_call importdisk "$id" "$@"
+        echo "  Imported disk as 'unused0:local-lvm:vm-${id}-disk-0'"
+        ;;
+    set)
+        id="${1:?id fehlt}"; shift
+        log_call set "$id" "$@"
+        echo "qm $*" >> "$STATE/qm-set-$id.args"
+        ;;
+    config)
+        id="${1:?id fehlt}"
+        f="$STATE/vms/$id"
+        [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
+        echo "name: $(vm_field "$f" 2)"
+        echo "bios: ovmf"
+        echo "efidisk0: local-lvm:vm-${id}-disk-9,efitype=4m,size=1M"
+        mac=$(cat "$STATE/vms/$id.mac" 2>/dev/null || echo "52:54:00:aa:bb:cc")
+        echo "net0: e1000,bridge=vmbr0,macaddr=${mac},firewall=0"
+        echo "sata0: local-lvm:vm-${id}-disk-0"
+        if grep -q -- "--usb0" "$STATE/qm-set-$id.args" 2>/dev/null; then
+            grep -o -- "--usb0 host=[^ ]*" "$STATE/qm-set-$id.args" | tail -1 \
+                | sed 's/--usb0/usb0:/'
+        fi
+        ;;
+    disk)
+        sub="${1:?disk-sub fehlt}"; id="${2:?id fehlt}"
+        log_call disk "$sub" "$id" "${@:3}"
+        ;;
+    start)
+        id="${1:?id fehlt}"; log_call start "$id"
+        f="$STATE/vms/$id"
+        [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
+        printf 'running %s %s\n' "$(vm_field "$f" 2)" "$(vm_field "$f" 3)" > "$f"
+        ;;
+    stop)
+        id="${1:?id fehlt}"; log_call stop "$id"
+        f="$STATE/vms/$id"
+        [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
+        printf 'stopped %s %s\n' "$(vm_field "$f" 2)" "$(vm_field "$f" 3)" > "$f"
+        ;;
+    destroy)
+        id="${1:?id fehlt}"; log_call destroy "$id" "$@"
+        rm -f "$STATE/vms/$id" "$STATE/vms/$id.mac"
+        ;;
+    guest)
+        sub="${1:?guest-sub fehlt}"; id="${2:?id fehlt}"
+        [[ "${3:-}" == "--" ]] && shift 3 || shift 2
+        f="$STATE/vms/$id"
+        [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
+        if [[ "$(vm_field "$f" 1)" != "running" ]]; then
+            echo "mock-qm: guest agent nicht erreichbar (VM gestoppt)" >&2
+            exit 255
+        fi
+        log_call "guest exec $id $*"
+        if [[ "${HARNESS_GUEST_AGENT:-0}" == "1" && "$*" == "hostname -I" ]]; then
+            printf '{"exitcode":0,"out-data":"%s\\n"}\n' "$(vm_field "$f" 3)"
+            exit 0
+        fi
+        # Default: KEIN Guest-Agent im Image → Installer muss per ARP finden.
+        echo "mock-qm: kein Guest-Agent in der VM" >&2
+        exit 255
+        ;;
+    *)
+        echo "mock-qm: unbekannter Befehl: $cmd" >&2
+        exit 64
+        ;;
+esac

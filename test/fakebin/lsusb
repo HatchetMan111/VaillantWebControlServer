@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Mock: lsusb – eBUS-Adapter am PVE-Host.
+# Lever HARNESS_USB: present (Default, CP2102) | ch340 | none
+set -uo pipefail
+case "${HARNESS_USB:-present}" in
+    ch340)
+        echo "Bus 001 Device 004: ID 1a86:7523 QinHeng Electronics CH340 serial converter"
+        ;;
+    none)
+        echo "Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub"
+        ;;
+    *)
+        echo "Bus 001 Device 004: ID 10c4:ea60 Silicon Labs CP2102 USB to UART Bridge Controller"
+        ;;
+esac

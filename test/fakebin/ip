@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Mock: ip – nur `neigh show dev <bridge>` (ARP-Tabelle).
+# Lever HARNESS_IP: leer = kein Eintrag (IP-Timeout-Fall), sonst die Mock-IP.
+# Die MAC kommt aus dem qm-Mock-State (feste VM-MAC des Installers).
+set -uo pipefail
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+
+if [[ "${1:-}" == "neigh" ]]; then
+    mock_ip="${HARNESS_IP-10.0.0.42}"
+    if [[ -z "$mock_ip" ]]; then
+        echo "192.168.1.1 dev vmbr0 lladdr 00:11:22:33:44:55 REACHABLE"
+        exit 0
+    fi
+    mac=""
+    for mf in "$STATE"/vms/*.mac; do
+        [[ -e "$mf" ]] && mac=$(cat "$mf")
+        [[ -n "$mac" ]] && break
+    done
+    [[ -z "$mac" ]] && mac="52:54:00:aa:bb:cc"
+    echo "${mock_ip} dev vmbr0 lladdr $(echo "$mac" | tr 'A-F' 'a-f') REACHABLE"
+    exit 0
+fi
+echo "mock-ip: unbekannter Aufruf: $*" >&2
+exit 64

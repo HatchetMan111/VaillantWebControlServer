@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Mock: pct – nur `list` (leer, nur Header) für die ID-Kollisionsprüfung.
+set -uo pipefail
+if [[ "${1:-}" == "list" ]]; then
+    echo "VMID       Status     Lock         Name"
+    exit 0
+fi
+echo "mock-pct: unbekannter Befehl: ${1:-}" >&2
+exit 64

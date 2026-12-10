@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Mock: pvesm status – Spalten wie auf echtem PVE (Name Type Status …).
+# Lever HARNESS_STORAGE_MISSING=1 → nur 'local' (kein local-lvm).
+set -uo pipefail
+if [[ "${1:-}" == "status" ]]; then
+    echo "Name        Type Status Total Used Available %"
+    if [[ "${HARNESS_STORAGE_MISSING:-0}" != "1" ]]; then
+        echo "local-lvm   lvmthin active 98304 12000 86304 12.20%"
+    fi
+    echo "local       dir active 98304 30000 68304 43.95%"
+    exit 0
+fi
+echo "mock-pvesm: unbekannter Befehl: ${1:-}" >&2
+exit 64

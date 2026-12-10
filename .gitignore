@@ -1,0 +1,5 @@
+# Große Image-Dateien nie einchecken (Download liegt in mktemp unter /tmp)
+*.zip
+*.ova
+*.vmdk
+*.qcow2

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Mock: curl – GitHub-API, Image-Download und Web-UI-Check.
+# Lever: HARNESS_LATEST_TAG, HARNESS_WEB_DEAD=1
+set -uo pipefail
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+mkdir -p "$STATE"
+echo "curl $*" >> "$STATE/curl-calls.log"
+
+url="" out="" want_code=0
+prev=""
+for a in "$@"; do
+    case "$a" in
+        http://*|https://*) url="$a" ;;
+        -o) prev="-o" ;;
+        -w) prev="-w" ;;
+        *)
+            if [[ "$prev" == "-o" ]]; then out="$a"; prev=""; fi
+            if [[ "$prev" == "-w" ]]; then want_code=1; prev=""; fi
+            ;;
+    esac
+done
+
+# GitHub-API: Releases-Liste (neuster Tag zuerst)
+if [[ "$url" == *"api.github.com/repos/stadid/webcontrol/releases"* ]]; then
+    printf '{"tag_name":"%s"}\n{"tag_name":"v2026.11.14_VM_image"}\n' \
+        "${HARNESS_LATEST_TAG:-v2026.11.14_VM_image}"
+    exit 0
+fi
+
+# Image-Download: Fake-ZIP schreiben (Inhalt ist egal – unzip-Mock ersetzt ihn)
+if [[ "$url" == *"Webcontrol_VM_image.zip"* ]]; then
+    echo "download $url" >> "$STATE/curl-download.log"
+    [[ -n "$out" ]] && printf 'fake-webcontrol-vm-zip\n' > "$out"
+    exit 0
+fi
+
+# Web-UI-Check gegen die Mock-VM-IP
+if [[ "$url" == "http://10.0.0.42"* ]]; then
+    if [[ "${HARNESS_WEB_DEAD:-0}" == "1" ]]; then
+        [[ "$want_code" == "1" ]] && printf '000'
+        exit 7
+    fi
+    [[ "$want_code" == "1" ]] && printf '200'
+    exit 0
+fi
+
+[[ "$want_code" == "1" ]] && printf '000'
+echo "mock-curl: unbekannte URL: $url" >&2
+exit 6
