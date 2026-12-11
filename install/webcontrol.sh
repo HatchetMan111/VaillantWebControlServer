@@ -719,19 +719,34 @@ do_install() {
         --onboot 1
     ok "VM $VM_ID angelegt (OVMF + efidisk, MAC $VM_MAC)"
 
-    # Disk importieren (Referenz aus der Import-Ausgabe nehmen, nicht raten)
+    # Disk importieren. Referenz NICHT aus der qm-importdisk-Ausgabe parsen:
+    # Deren Textformat variiert je nach PVE-Version (Live-Bug 2026-12-11,
+    # ProxSmartHome: kein Treffer fürs unused0-Regex, obwohl der Import
+    # lief). Kanonisch steht die Referenz danach in `qm config` unter
+    # unused0: – von dort lesen, die Ausgabe nur als Fehlertext behalten.
     header "💾 Importiere die Webcontrol-Disk"
-    local imported_ref=""
-    imported_ref=$(qm importdisk "$VM_ID" "$vmdk_file" "$VM_STORAGE" 2>&1 \
-        | grep -oE "unused0:[a-z0-9.-]+:vm-${VM_ID}-disk-[0-9]+" | head -1 || true)
-    if [[ -z "$imported_ref" ]]; then
-        die "Disk-Import fehlgeschlagen – keine unused0-Referenz in der Ausgabe von qm importdisk.\n  Log oben ansehen (Storage '$VM_STORAGE' vorhanden und genug Platz? vmdk: $vmdk_file)"
+    local import_out="" import_rc=0 imported_ref=""
+    import_out=$(qm importdisk "$VM_ID" "$vmdk_file" "$VM_STORAGE" 2>&1) || import_rc=$?
+    if [[ "$import_rc" -ne 0 ]]; then
+        die "qm importdisk ist fehlgeschlagen (Exit ${import_rc}):\n$(echo "$import_out" | tail -5 | sed 's/^/    /')\n  Storage '$VM_STORAGE' vorhanden und genug Platz? vmdk: $vmdk_file"
     fi
+    echo "$import_out" | grep -E "transferred|successfully|Imported|created" | tail -3 || true
+    imported_ref=$(qm config "$VM_ID" 2>/dev/null \
+        | sed -n 's/^unused0:[[:space:]]*\([^, ]*\).*/\1/p' | head -1 || true)
+    if [[ -z "$imported_ref" ]]; then
+        # Fallback: breite Suche in der Import-Ausgabe (altes Ausgabeformat)
+        imported_ref=$(echo "$import_out" \
+            | grep -oE "[A-Za-z0-9._-]+:vm-${VM_ID}-disk-[0-9]+" | head -1 || true)
+    fi
+    if [[ -z "$imported_ref" ]]; then
+        die "Disk wurde importiert, aber keine unused0-Referenz gefunden (weder qm config noch Ausgabe).\n$(echo "$import_out" | tail -8 | sed 's/^/    /')\n  Manuell prüfen: qm config $VM_ID | grep unused"
+    fi
+    info "Importierte Disk: $imported_ref"
     # Hardware folgt der OVF-Beschreibung des Herstellers (SATA-Disk, E1000-
     # Netzkarte): Das fremde Initramfs der Appliance muss dann keine
     # VirtIO-Treiber aus dem laufenden System nachladen können – Boot auf
     # VirtIO-SCSI wäre ein vermeidbares Live-Test-Risiko.
-    qm set "$VM_ID" --sata0 "${imported_ref#unused0:}"
+    qm set "$VM_ID" --sata0 "$imported_ref"
     # Boot-Reihenfolge GEQUOTET mit Semikolon (Grube 5)
     qm set "$VM_ID" --boot "order=sata0"
     ok "Disk als sata0 übernommen + Boot-Reihenfolge gesetzt"

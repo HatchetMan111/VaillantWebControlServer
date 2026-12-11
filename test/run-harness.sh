@@ -112,7 +112,7 @@ case_fresh_install() {
     assert_not_contains "$c" "--cputype" "kein --cputype mehr (400 unable to parse option)"
 
     s=$(cat "$HARNESS_STATE/qm-set-200.args" 2>/dev/null || echo "")
-    assert_contains "$s" "--sata0 local-lvm:vm-200-disk-0" "Disk als SATA (wie OVF, kein VirtIO-Risiko)"
+    assert_contains "$s" "--sata0 local-lvm:vm-200-disk-1" "Disk als SATA aus qm config (kein Ausgabe-Parsing, Live-Bug)"
     assert_contains "$s" "order=sata0" "Boot-Reihenfolge gequotet"
     assert_contains "$s" "--usb0 host=10c4:ea60" "USB-Passthrough für eBUS-Adapter"
 
@@ -177,6 +177,14 @@ case_local_ova() {
     assert_eq "$RC" 0 "Install mit --local-ova"
     assert_no_file "$HARNESS_STATE/curl-download.log" "kein Download bei --local-ova"
     assert_contains "$OUT" "Lokales Image:" "lokales Image vermerkt"
+}
+
+case_import_fail() {
+    export WEBCONTROL_SKIP_ZIP_SHA=1 HARNESS_FAIL_IMPORT=1
+    run_installer
+    assert_eq "$RC" 1 "qm importdisk-Fehler → Abbruch (Exit 1)"
+    assert_contains "$OUT" "qm importdisk ist fehlgeschlagen (Exit 5)" "Import-Fehler mit Exit-Code"
+    assert_contains "$OUT" "Storage voll" "echte Import-Ausgabe im Fehlertext (nicht geschluckt)"
 }
 
 case_cached_image() {
@@ -350,7 +358,7 @@ declare -A PRESETS=(
     [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall
     [update_same]=status_running [update_newer]=status_running
     [update_missing]=fresh [ip_timeout]=fresh [web_dead]=fresh
-    [storage_missing]=fresh [help]=fresh [zero_fallback]=status_running
+    [storage_missing]=fresh [import_fail]=fresh [help]=fresh [zero_fallback]=status_running
     [zero_separator]=status_running [error_chain]=fresh
 )
 
@@ -364,7 +372,7 @@ run_case() {
     : > "$RESULTS_FILE"
     export HARNESS_STATE="$state" RESULTS_FILE FAKEBIN_PATH="$FAKEBIN"
     # Saubere Lever-Defaults pro Case (keine Vererbung zwischen Cases):
-    unset HARNESS_USB HARNESS_IP HARNESS_WEB_DEAD HARNESS_FAIL_CREATE \
+    unset HARNESS_USB HARNESS_IP HARNESS_WEB_DEAD HARNESS_FAIL_CREATE HARNESS_FAIL_IMPORT \
         HARNESS_STORAGE_MISSING HARNESS_LATEST_TAG HARNESS_GUEST_AGENT \
         WEBCONTROL_SKIP_ZIP_SHA WEBCONTROL_IP_TRIES WEBCONTROL_HTTP_TRIES
 
@@ -419,6 +427,7 @@ CASES=(
     ip_timeout
     web_dead
     storage_missing
+    import_fail
     help
     zero_fallback
     zero_separator

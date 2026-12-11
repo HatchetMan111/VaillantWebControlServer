@@ -47,7 +47,16 @@ case "$cmd" in
     importdisk)
         id="${1:?id fehlt}"; shift
         log_call importdisk "$id" "$@"
-        echo "  Imported disk as 'unused0:local-lvm:vm-${id}-disk-0'"
+        if [[ "${HARNESS_FAIL_IMPORT:-0}" == "1" ]]; then
+            echo "mock-qm: importdisk fehlgeschlagen (Storage voll?)" >&2
+            exit 5
+        fi
+        # Echtes PVE-Format (Live 2026-12-11): KEIN "unused0:<storage>:..." im
+        # Text – genau die Falle, an der die alte Regex scheiterte. Die
+        # Referenz steht kanonisch in `qm config` unter unused0:.
+        echo "local-lvm:vm-${id}-disk-1" > "$STATE/vms/$id.unused"
+        echo "transferred 683.0 MiB of 683.0 MiB (100.00%)"
+        echo "unused: successfully created disk 'vm-${id}-disk-1'"
         ;;
     set)
         id="${1:?id fehlt}"; shift
@@ -64,6 +73,7 @@ case "$cmd" in
         mac=$(cat "$STATE/vms/$id.mac" 2>/dev/null || echo "52:54:00:aa:bb:cc")
         echo "net0: e1000,bridge=vmbr0,macaddr=${mac},firewall=0"
         echo "sata0: local-lvm:vm-${id}-disk-0"
+        [[ -f "$STATE/vms/$id.unused" ]] && echo "unused0: $(cat "$STATE/vms/$id.unused")"
         if grep -q -- "--usb0" "$STATE/qm-set-$id.args" 2>/dev/null; then
             grep -o -- "--usb0 host=[^ ]*" "$STATE/qm-set-$id.args" | tail -1 \
                 | sed 's/--usb0/usb0:/'
@@ -87,7 +97,7 @@ case "$cmd" in
         ;;
     destroy)
         id="${1:?id fehlt}"; log_call destroy "$id" "$@"
-        rm -f "$STATE/vms/$id" "$STATE/vms/$id.mac"
+        rm -f "$STATE/vms/$id" "$STATE/vms/$id.mac" "$STATE/vms/$id.unused"
         ;;
     guest)
         sub="${1:?guest-sub fehlt}"; id="${2:?id fehlt}"
