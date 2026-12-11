@@ -98,6 +98,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/VaillantW
 ## Grenzen & Risiken (ehrlich)
 
 - **Proprietärer Kern:** Die Controller-Logik ist geschützt; Shell-/ebusd-Konfigurationsdateien und ausgewählte Skripte sind einsehbar, der Kern nicht. Kein offizielles GitHub-Repo = kein Fork von Kern-Code möglich. Das Image enthält Root-Zugangsdaten (`root`/`whatisinside`, vom Hersteller so dokumentiert, zur eigenen Prüfung) – VM nur ins vertraute LAN stellen.
+- **UI nur auf Russisch:** Webcontrol hat (Stand 2026.11.14) keine eingebaute Mehrsprachigkeit und keinen Sprachschalter – auch kein Englisch (englische Lokalisierung ist laut Entwickler-Wiki in Arbeit, künftige Updates sind für Lizenzkunden kostenlos). Praktische Lösung: **Browser-Übersetzung** (Chrome/Edge: Rechtsklick → „Übersetzen“, Russisch→Deutsch automatisch; Firefox: eingebaute Übersetzungen). Nach Navigation/Aktionen wird ggf. neu übersetzt.
 - **Nur HTTP:** Keine TLS-Verschlüsselung der Web-UI. Nur hinter LAN/VPN betreiben.
 - **Nur VRC 700/720, nur x86-64,** keine Kühlungs-/Lüftungs-UI (bislang), keine HA-Integration von Haus aus.
 - **Alte `ebusd 23.3`** im Image (LAN-Adapter nur im plain protocol stabil, s. o.).
