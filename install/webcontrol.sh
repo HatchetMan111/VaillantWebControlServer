@@ -434,11 +434,21 @@ ensure_vm_image() {
             *) die "Unbekanntes Image-Format: $LOCAL_IMAGE (erwartet .zip, .ova oder .vmdk)" ;;
         esac
     else
-        zip_file="$workdir/Webcontrol_VM_image.zip"
-        info "Lade VM-Image (~666 MB) von GitHub ..."
-        info "  $(vm_zip_url)"
-        if ! curl -fL --retry 3 --progress-bar -o "$zip_file" "$(vm_zip_url)"; then
-            die "Download des VM-Images fehlgeschlagen.\n  URL: $(vm_zip_url)\n  Netzwerk/DNS auf dem PVE-Host prüfen, oder --local-ova <pfad> verwenden."
+        local cache_dir="${STATE_DIR}/cache"
+        local cache_file="${cache_dir}/Webcontrol_${RELEASE_TAG}.zip"
+        mkdir -p "$cache_dir"
+        zip_file="$cache_file"
+        if [[ -f "$cache_file" ]]; then
+            info "Wiederverwende gecachtes VM-Image: $cache_file"
+            info "  (Neu laden nach: rm -f $cache_file)"
+        else
+            info "Lade VM-Image (~666 MB) von GitHub ..."
+            info "  $(vm_zip_url)"
+            if ! curl -fL --retry 3 --progress-bar -o "${cache_file}.part" "$(vm_zip_url)"; then
+                rm -f "${cache_file}.part"
+                die "Download des VM-Images fehlgeschlagen.\n  URL: $(vm_zip_url)\n  Netzwerk/DNS auf dem PVE-Host prüfen, oder --local-ova <pfad> verwenden."
+            fi
+            mv "${cache_file}.part" "$cache_file"
         fi
     fi
 
@@ -448,7 +458,7 @@ ensure_vm_image() {
     if [[ "$RELEASE_TAG" == "$PINNED_TAG" && -n "$PINNED_ZIP_SHA256" \
             && -z "$LOCAL_IMAGE" && -z "${WEBCONTROL_SKIP_ZIP_SHA:-}" \
             && "$actual_sha" != "$PINNED_ZIP_SHA256" ]]; then
-        die "ZIP-SHA256 stimmt NICHT mit der gepinnten Version überein:\n  erwartet: $PINNED_ZIP_SHA256\n  erhalten: $actual_sha\n  Download wiederholen oder --release/--latest mit bewusster Versionswahl verwenden."
+        die "ZIP-SHA256 stimmt NICHT mit der gepinnten Version überein:\n  erwartet: $PINNED_ZIP_SHA256\n  erhalten: $actual_sha\n  Datei: $zip_file\n  Cache löschen und erneut laufen lassen: rm -f $zip_file\n  Oder --release/--latest mit bewusster Versionswahl verwenden."
     fi
 
     if [[ -n "$zip_file" ]]; then
@@ -693,11 +703,12 @@ do_install() {
     # VM anlegen – UEFI ist Pflicht (Grube aus der Hersteller-Doku: Proxmox
     # importiert OVA-Defaults sonst als SeaBIOS und das Image bootet nie).
     header "🚀 Erzeuge VM $VM_ID ($VM_HOSTNAME, UEFI/OVMF)"
+    # --cpu host (NICHT --cputype: unbekannte Option auf PVE 8/9, Live-Bug 2026-12-11)
     qm create "$VM_ID" \
         --name "$VM_HOSTNAME" \
         --cores "$VM_CORES" \
         --memory "$VM_MEMORY" \
-        --cputype host \
+        --cpu host \
         --bios ovmf \
         --efidisk0 "${VM_STORAGE}:1,efitype=4m" \
         --net0 "e1000,bridge=${VM_BRIDGE},macaddr=${VM_MAC},firewall=0" \

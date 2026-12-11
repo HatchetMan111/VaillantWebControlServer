@@ -74,6 +74,10 @@ seed_preset() {
     mkdir -p "$HARNESS_STATE/vms"
     case "$1" in
         fresh) ;;
+        cached)
+            mkdir -p /root/webcontrol-proxmox/cache
+            printf 'gecachtes-fake-zip\n' > /root/webcontrol-proxmox/cache/Webcontrol_v2026.11.14_VM_image.zip
+            ;;
         occupied200)
             printf 'running other 10.0.0.200\n' > "$HARNESS_STATE/vms/200" ;;
         dup) seed_vm 208 running webcontrol ;;
@@ -104,6 +108,8 @@ case_fresh_install() {
     assert_contains "$c" "efidisk0 local-lvm:1,efitype=4m" "efidisk angelegt"
     assert_contains "$c" "e1000,bridge=vmbr0,macaddr=52:54:00:" "E1000-Netz wie OVF + feste MAC"
     assert_contains "$c" "--onboot 1" "onboot=1 (Reboot-sicher)"
+    assert_contains "$c" "--cpu host" "CPU host per --cpu (qm kennt KEIN --cputype, Live-Bug)"
+    assert_not_contains "$c" "--cputype" "kein --cputype mehr (400 unable to parse option)"
 
     s=$(cat "$HARNESS_STATE/qm-set-200.args" 2>/dev/null || echo "")
     assert_contains "$s" "--sata0 local-lvm:vm-200-disk-0" "Disk als SATA (wie OVF, kein VirtIO-Risiko)"
@@ -171,6 +177,14 @@ case_local_ova() {
     assert_eq "$RC" 0 "Install mit --local-ova"
     assert_no_file "$HARNESS_STATE/curl-download.log" "kein Download bei --local-ova"
     assert_contains "$OUT" "Lokales Image:" "lokales Image vermerkt"
+}
+
+case_cached_image() {
+    export WEBCONTROL_SKIP_ZIP_SHA=1
+    run_installer
+    assert_eq "$RC" 0 "Install mit gecachtem Image"
+    assert_contains "$OUT" "Wiederverwende gecachtes VM-Image" "Cache wird wiederverwendet"
+    assert_no_file "$HARNESS_STATE/curl-download.log" "kein Download bei vorhandenem Cache"
 }
 
 case_id_skip() {
@@ -330,7 +344,7 @@ case_non_root() {
 # ── NS-Runner (host-seitig) ────────────────────────────────────────────────
 declare -A PRESETS=(
     [fresh_install]=fresh [zip_sha_mismatch]=fresh [fresh_no_usb]=fresh
-    [usb_none_flag]=fresh [usb_explicit]=fresh [local_ova]=fresh
+    [usb_none_flag]=fresh [usb_explicit]=fresh [local_ova]=fresh [cached_image]=cached
     [id_skip]=occupied200 [dup_hostname]=dup [force_recreate]=dup
     [status_running]=status_running [status_stopped]=status_stopped
     [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall
@@ -390,6 +404,7 @@ CASES=(
     usb_none_flag
     usb_explicit
     local_ova
+    cached_image
     id_skip
     dup_hostname
     force_recreate
