@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Mock: ping – loggt Aufrufe und setzt (nur mit HARNESS_PING_REVEALS=1) das
+# Marker-Flag, nach dem der ip-Mock die VM in der ARP-Tabelle zeigt.
+# WICHTIG: echtes ICMP bleibt so komplett aus dem Harness draußen.
+set -uo pipefail
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+mkdir -p "$STATE"
+echo "ping $*" >> "$STATE/ping-calls.log"
+if [[ "${HARNESS_PING_REVEALS:-0}" == "1" ]]; then
+    touch "$STATE/ping-seen"
+fi
+exit 0

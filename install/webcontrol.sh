@@ -163,11 +163,50 @@ vm_mac_from_config() {
     echo "$mac"
 }
 
+bridge_addr_info() {
+    # Setzt BRIDGE_IP / BRIDGE_PREFIX / BRIDGE_NETWORK_BASE / BRIDGE_BROADCAST
+    # aus der IPv4-Adresse der Bridge (leer, wenn die Bridge keine hat).
+    BRIDGE_IP=""; BRIDGE_PREFIX=""; BRIDGE_NETWORK_BASE=""; BRIDGE_BROADCAST=""
+    local line=""
+    line=$(ip -o -4 addr show dev "$VM_BRIDGE" 2>/dev/null | awk '{print $4}' | head -1 || true)
+    if [[ -z "$line" || "$line" != */* ]]; then
+        return 0
+    fi
+    BRIDGE_IP="${line%%/*}"
+    BRIDGE_PREFIX="${line##*/}"
+    if [[ ! "$BRIDGE_PREFIX" =~ ^[0-9]+$ ]] || [[ "$BRIDGE_PREFIX" -gt 32 ]]; then
+        BRIDGE_IP=""; BRIDGE_PREFIX=""
+        return 0
+    fi
+    local o1="" o2="" o3="" o4=""
+    IFS=. read -r o1 o2 o3 o4 <<< "$BRIDGE_IP"
+    local -a vals=("$o1" "$o2" "$o3" "$o4") base_parts=() bcast_parts=()
+    local full=$((32 - BRIDGE_PREFIX)) i hb wild
+    # Hostbits je Oktett von links: clamp(full-24/16/8/0, 0, 8)
+    for i in 0 1 2 3; do
+        case $i in
+            0) hb=$((full - 24)) ;;
+            1) hb=$((full - 16)) ;;
+            2) hb=$((full - 8)) ;;
+            *) hb=$full ;;
+        esac
+        if [[ $hb -lt 0 ]]; then hb=0; fi
+        if [[ $hb -gt 8 ]]; then hb=8; fi
+        wild=$(( (1 << hb) - 1 ))
+        base_parts+=("$(( vals[$i] & ~wild ))")
+        bcast_parts+=("$(( vals[$i] | wild ))")
+    done
+    BRIDGE_NETWORK_BASE=$(IFS=.; echo "${base_parts[*]}")
+    BRIDGE_BROADCAST=$(IFS=.; echo "${bcast_parts[*]}")
+    return 0
+}
+
 get_vm_ip() {
-    # IP-Fund OHNE verlässlichen Guest-Agent – zwei Quellen, beide tolerant:
+    # IP-Fund OHNE verlässlichen Guest-Agent – mehrere Quellen, alle tolerant:
     # 1) qm guest exec (falls das Image einen Agenten hat) – JSON parsen,
     #    `|| true` INNERHALB der Substitution (Grube: pipefail).
-    # 2) ARP-Tabelle der Bridge zur festen VM-MAC (ip neigh).
+    # 2) dnsmasq-Leases des Hosts (falls der Bridge-DHCP-Server dnsmasq ist).
+    # 3) ARP-Tabelle der Bridge zur festen VM-MAC (ip neigh).
     local id="$1" mac="" out="" ip=""
     out=$(qm guest exec "$id" -- hostname -I 2>/dev/null \
         | sed -n 's/.*"out-data":"\([^"]*\)".*/\1/p' \
@@ -181,14 +220,63 @@ get_vm_ip() {
         mac=$(vm_mac_from_config "$id")
     fi
     if [[ -n "$mac" ]]; then
+        local mac_lc=""
+        mac_lc=$(echo "$mac" | tr 'A-F' 'a-f')
+        if [[ -r /var/lib/misc/dnsmasq.leases ]]; then
+            ip=$(awk -v m="$mac_lc" \
+                '{ if (tolower($2)==m) found=$3 } END { print found }' \
+                /var/lib/misc/dnsmasq.leases 2>/dev/null || true)
+            if [[ -n "$ip" ]]; then
+                echo "$ip"
+                return 0
+            fi
+        fi
         ip=$(ip neigh show dev "$VM_BRIDGE" 2>/dev/null \
-            | awk -v m="$(echo "$mac" | tr 'A-F' 'a-f')" \
+            | awk -v m="$mac_lc" \
                 '$0 ~ ("lladdr " m "( |$)") {print $1; exit}' || true)
         if [[ -n "$ip" ]]; then
             echo "$ip"
             return 0
         fi
     fi
+    return 0
+}
+
+trigger_broadcast_ping() {
+    # Aktiver Trigger: Broadcast-Ping über die Bridge veranlasst die VM,
+    # zu antworten – erst dann taucht sie in der ARP-Tabelle auf (Live-Fund:
+    # rein passives Lesen der Nachbarschaft reichte auf ProxSmartHome nicht).
+    bridge_addr_info
+    if [[ -n "${BRIDGE_BROADCAST:-}" ]] && command -v ping >/dev/null 2>&1; then
+        ping -c1 -b -I "$VM_BRIDGE" "$BRIDGE_BROADCAST" >/dev/null 2>&1 || true
+        sleep 1
+    fi
+    return 0
+}
+
+sweep_bridge_subnet() {
+    # Fallback nach der halben Wartezeit: aktives Ping-Sweep über das
+    # Bridge-Subnetz (nur bis /24), danach trägt ip neigh die VM-MAC.
+    bridge_addr_info
+    if [[ -z "${BRIDGE_NETWORK_BASE:-}" ]] || ! command -v ping >/dev/null 2>&1; then
+        return 0
+    fi
+    local count=$(( (1 << (32 - BRIDGE_PREFIX)) - 2 ))
+    if [[ "$count" -gt 254 || "$count" -lt 1 ]]; then
+        info "Bridge-Subnetz /${BRIDGE_PREFIX} zu groß für Sweep – überspringe ihn." >&2
+        return 0
+    fi
+    local b1="" b2="" b3="" b4=""
+    IFS=. read -r b1 b2 b3 b4 <<< "$BRIDGE_NETWORK_BASE"
+    local start_n=$((b4 + 1)) end_n=$((b4 + count)) n=0
+    info "Aktives Ping-Sweep im Bridge-Subnetz ${BRIDGE_NETWORK_BASE}/${BRIDGE_PREFIX} (${count} Hosts) ..." >&2
+    for ((n=start_n; n<=end_n; n++)); do
+        ping -c1 -W1 -I "$VM_BRIDGE" "${b1}.${b2}.${b3}.${n}" >/dev/null 2>&1 &
+        if [[ $((n % 50)) -eq 0 ]]; then
+            wait
+        fi
+    done
+    wait
     return 0
 }
 
@@ -212,23 +300,38 @@ verify_vm_started() {
 
 wait_for_vm_ip() {
     # Nach Start aktiv pollen (DHCP im Image braucht 10–60 s) – nicht blind
-    # sleep (Grube 4). Fortschritt VOR jedem Warte-Schritt ausgeben.
-    local id="$1" mac="$2" tries=0 ip=""
-    info "Warte auf DHCP-IP der VM (MAC $mac, Bridge $VM_BRIDGE) ..."
+    # sleep (Grube 4). WICHTIG: Alle Fortschritts-Ausgaben nach >&2 – der
+    # Aufrufer fängt stdout per $(...) ab, sonst wird die letzte Info-Zeile
+    # fälschlich als "IP" weitergereicht (Live-Bug 2026-12-11).
+    local id="$1" mac="$2" tries=0 ip="" swept=0
+    info "Warte auf DHCP-IP der VM (MAC $mac, Bridge $VM_BRIDGE) ..." >&2
     while true; do
         ip=$(get_vm_ip "$id" "$mac")
         if [[ -n "$ip" ]]; then
-            ok "VM-IP gefunden: $ip"
+            ok "VM-IP gefunden: $ip" >&2
             echo "$ip"
             return 0
         fi
         tries=$((tries + 1))
+        if [[ $tries -eq 2 ]]; then
+            info "Kein Eintrag bisher – aktiviere die Suche per Broadcast-Ping ..." >&2
+            trigger_broadcast_ping
+        fi
+        if [[ $swept -eq 0 && $IP_WAIT_TRIES -ge 4 && $tries -ge $((IP_WAIT_TRIES / 2)) ]]; then
+            swept=1
+            sweep_bridge_subnet
+        fi
         if [[ $tries -ge "$IP_WAIT_TRIES" ]]; then
-            err "Keine IP nach $((IP_WAIT_TRIES * 2)) s gefunden (weder Guest-Agent noch ARP-Eintrag)."
-            info "Ursachen: VM hat kein DHCP-Netz (Bridge $VM_BRIDGE falsch?),"
-            info "Image bootet nicht ins OS (UEFI?), oder DHCP-Server antwortet nicht."
-            info "Console zeigt die IP ggf. an: PVE-GUI → VM $id → Console"
-            info "Selbst nachsehen: ip neigh show dev $VM_BRIDGE | grep -i $mac"
+            err "Keine IP nach $((IP_WAIT_TRIES * 2)) s gefunden (Guest-Agent, Leases, ARP, Sweep alle leer)." >&2
+            info "Die VM läuft (QEMU), bekommt aber offenbar keine IP oder bootet nicht ins OS." >&2
+            info "Bitte Console ansehen: PVE-GUI → VM $id → Console" >&2
+            info "  - IP auf dem Login-Screen sichtbar? Dann VM ist ok, nur der Fund hat versagt." >&2
+            info "  - UEFI-Shell / Bootmenü? Dann Boot-Problem (BIOS/efidisk/SATA prüfen)." >&2
+            info "  - Login ohne IP? Dann Netzwerk im Image (z. B. fester Interface-Name)." >&2
+            info "Diagnose-Befehle (Ausgabe für den Support mitschicken):" >&2
+            info "  qm config $id | grep -E 'bios|efidisk|sata0|net0'" >&2
+            info "  bridge fdb show br $VM_BRIDGE | grep -i $mac" >&2
+            info "  ip neigh show dev $VM_BRIDGE | grep -i $mac" >&2
             return 1
         fi
         sleep 2
@@ -585,6 +688,9 @@ resolve_usb() {
 # ── Verifikation ───────────────────────────────────────────────────────────
 verify_installation() {
     local ip="$1"
+    if [[ -z "$ip" ]]; then
+        die "Keine VM-IP vorhanden – Verifikation übersprungen (Console der VM ansehen)."
+    fi
     header "✅ Verifikation"
     if ! wait_for_webui "$ip"; then
         die "Webcontrol-UI nicht erreichbar – die VM wurde angelegt (ID $VM_ID),\n  ist aber so nicht nutzbar.\n  Prüfe die Console (Boot-Fehler?) und danach:\n    curl -v http://${ip}/"
@@ -777,7 +883,7 @@ do_install() {
     # zurück – sonst killt set -e die folgende Diagnose per ERR-Trap.
     vm_ip=$(wait_for_vm_ip "$VM_ID" "$VM_MAC" | tail -1 || true)
     if [[ -z "$vm_ip" ]]; then
-        die "VM läuft, aber keine IP ermittelt (s. o.).\n  Console: PVE-GUI → VM $VM_ID → Console (IP steht dort ggf. auf dem Login-Screen)\n  Weiter geht es danach mit:  curl http://<VM-IP>/"
+        die "VM läuft, aber keine IP ermittelt (s. o.).\n  Bitte zuerst die Console der laufenden VM ansehen (NICHT sofort neu installieren):\n    PVE-GUI → VM $VM_ID → Console\n    - Steht dort eine IP? Dann läuft alles – http://<diese-IP>/ direkt öffnen.\n    - UEFI-Shell/Bootmenü? Boot-Problem – Ausgabe/Foto mitschicken.\n    - Login ohne IP? Netzwerk-Konfig im Image prüfen (Support-Diagnose oben).\n  Die VM bleibt unverändert laufen; mit --status geht der IP-Fund später erneut."
     fi
 
     verify_installation "$vm_ip"

@@ -288,6 +288,16 @@ case_ip_timeout() {
     assert_contains "$OUT" "Console" "Console-Hinweis statt Blindflug"
 }
 
+case_ip_via_trigger() {
+    # Live-Fall ProxSmartHome: ARP leer, VM erscheint erst nach Broadcast-Ping.
+    export WEBCONTROL_SKIP_ZIP_SHA=1 HARNESS_IP="" HARNESS_PING_REVEALS=1 WEBCONTROL_IP_TRIES=6
+    run_installer
+    assert_eq "$RC" 0 "Install mit IP erst nach Broadcast-Trigger"
+    assert_contains "$OUT" "VM-IP gefunden: 10.0.0.42" "IP nach aktivem Ping gefunden"
+    assert_contains "$OUT" "Broadcast-Ping" "Trigger wurde ausgelöst (Live-Fix)"
+    assert_file "$HARNESS_STATE/ping-calls.log" "ping wurde aufgerufen (Mock)"
+}
+
 case_web_dead() {
     export WEBCONTROL_SKIP_ZIP_SHA=1 HARNESS_WEB_DEAD=1 WEBCONTROL_HTTP_TRIES=2
     run_installer
@@ -357,7 +367,7 @@ declare -A PRESETS=(
     [status_running]=status_running [status_stopped]=status_stopped
     [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall
     [update_same]=status_running [update_newer]=status_running
-    [update_missing]=fresh [ip_timeout]=fresh [web_dead]=fresh
+    [update_missing]=fresh [ip_timeout]=fresh [ip_via_trigger]=fresh [web_dead]=fresh
     [storage_missing]=fresh [import_fail]=fresh [help]=fresh [zero_fallback]=status_running
     [zero_separator]=status_running [error_chain]=fresh
 )
@@ -373,7 +383,7 @@ run_case() {
     export HARNESS_STATE="$state" RESULTS_FILE FAKEBIN_PATH="$FAKEBIN"
     # Saubere Lever-Defaults pro Case (keine Vererbung zwischen Cases):
     unset HARNESS_USB HARNESS_IP HARNESS_WEB_DEAD HARNESS_FAIL_CREATE HARNESS_FAIL_IMPORT \
-        HARNESS_STORAGE_MISSING HARNESS_LATEST_TAG HARNESS_GUEST_AGENT \
+        HARNESS_STORAGE_MISSING HARNESS_LATEST_TAG HARNESS_GUEST_AGENT HARNESS_PING_REVEALS \
         WEBCONTROL_SKIP_ZIP_SHA WEBCONTROL_IP_TRIES WEBCONTROL_HTTP_TRIES
 
     if [[ "$name" == "non_root" ]]; then
@@ -425,6 +435,7 @@ CASES=(
     update_newer
     update_missing
     ip_timeout
+    ip_via_trigger
     web_dead
     storage_missing
     import_fail

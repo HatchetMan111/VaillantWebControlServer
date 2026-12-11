@@ -5,9 +5,26 @@
 set -uo pipefail
 STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
 
+# Bridge-Adresse für bridge_addr_info des Installers (Broadcast/Sweep-Basis)
+if [[ "$*" == *"addr show"* ]]; then
+    echo "2: vmbr0    inet 10.0.0.1/24 brd 10.0.0.255 scope global vmbr0"
+    exit 0
+fi
 if [[ "${1:-}" == "neigh" ]]; then
     mock_ip="${HARNESS_IP-10.0.0.42}"
     if [[ -z "$mock_ip" ]]; then
+        # Leer = VM taucht erst nach aktivem Ping (Broadcast/Sweep) auf –
+        # genau der Live-Fall auf ProxSmartHome. Ohne Marker: nur Fremd-Eintrag.
+        if [[ -f "$STATE/ping-seen" ]]; then
+            mac=""
+            for mf in "$STATE"/vms/*.mac; do
+                [[ -e "$mf" ]] && mac=$(cat "$mf")
+                [[ -n "$mac" ]] && break
+            done
+            [[ -z "$mac" ]] && mac="52:54:00:aa:bb:cc"
+            echo "10.0.0.42 dev vmbr0 lladdr $(echo "$mac" | tr 'A-F' 'a-f') REACHABLE"
+            exit 0
+        fi
         echo "192.168.1.1 dev vmbr0 lladdr 00:11:22:33:44:55 REACHABLE"
         exit 0
     fi
