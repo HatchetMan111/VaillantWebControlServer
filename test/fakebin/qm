@@ -90,6 +90,12 @@ case "$cmd" in
         [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
         printf 'running %s %s\n' "$(vm_field "$f" 2)" "$(vm_field "$f" 3)" > "$f"
         ;;
+    restart)
+        id="${1:?id fehlt}"; log_call restart "$id"
+        f="$STATE/vms/$id"
+        [[ -f "$f" ]] || { echo "mock-qm: VM $id nicht gefunden" >&2; exit 2; }
+        printf 'running %s %s\n' "$(vm_field "$f" 2)" "$(vm_field "$f" 3)" > "$f"
+        ;;
     stop)
         id="${1:?id fehlt}"; log_call stop "$id"
         f="$STATE/vms/$id"

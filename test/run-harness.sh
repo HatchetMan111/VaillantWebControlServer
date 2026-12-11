@@ -91,6 +91,11 @@ seed_preset() {
             ;;
         status_stopped) seed_vm 206 stopped webcontrol ;;
         uninstall) seed_vm 207 running webcontrol ;;
+        attach_running)
+            seed_vm 206 running webcontrol
+            sed -i 's/USB_ID=.*/USB_ID=none/' /root/webcontrol-proxmox/state.conf
+            rm -f "$HARNESS_STATE/qm-set-206.args"
+            ;;
         *)
             echo "unbekanntes Preset: $1" >&2
             exit 64 ;;
@@ -252,6 +257,34 @@ case_status_active() {
     assert_contains "$OUT" "Web-UI:    http://10.0.0.42:80/" "IP im Status nach Trigger gefunden"
 }
 
+case_attach_ok() {
+    export HARNESS_USB=present
+    run_installer --attach-usb --yes
+    assert_eq "$RC" 0 "Attach-Exit-Code 0"
+    assert_contains "$OUT" "USB-Passthrough gesetzt: usb0 host=10c4:ea60" "usb0 gesetzt"
+    local calls s
+    calls=$(cat "$HARNESS_STATE/qm-calls.log" 2>/dev/null || echo "")
+    assert_contains "$calls" "qm restart 206" "VM neu gestartet"
+    assert_contains "$OUT" "Equipment Search" "nächste Schritte ausgegeben"
+    s=$(cat /root/webcontrol-proxmox/state.conf 2>/dev/null || echo "")
+    assert_contains "$s" "USB_ID=10c4:ea60" "State auf USB-ID aktualisiert"
+}
+
+case_attach_no_adapter() {
+    export HARNESS_USB=none
+    run_installer --attach-usb --yes
+    assert_eq "$RC" 1 "Attach ohne Adapter bricht ab"
+    assert_contains "$OUT" "nichts anzuhängen" "klare Diagnose statt stillem USB-Loch"
+    assert_not_contains "$OUT" "USB-Passthrough gesetzt" "nichts gesetzt ohne Adapter"
+}
+
+case_attach_missing() {
+    run_installer --attach-usb
+    assert_eq "$RC" 0 "Attach ohne VM ist kein Fehler"
+    assert_contains "$OUT" "nichts anzuhängen" "ruhige Meldung ohne VM"
+    assert_contains "$OUT" "Installieren:" "Install-Hinweis"
+}
+
 case_status_stopped() {
     run_installer --status
     assert_eq "$RC" 0 "Status-Exit-Code 0 (VM gestoppt)"
@@ -387,7 +420,7 @@ declare -A PRESETS=(
     [usb_none_flag]=fresh [usb_explicit]=fresh [local_ova]=fresh [cached_image]=cached
     [id_skip]=occupied200 [dup_hostname]=dup [force_recreate]=dup
     [status_running]=status_running [status_nostate]=status_nostate [status_active]=status_nostate [status_stopped]=status_stopped
-    [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall
+    [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall [attach_ok]=attach_running [attach_no_adapter]=attach_running [attach_missing]=fresh
     [update_same]=status_running [update_newer]=status_running
     [update_missing]=fresh [ip_timeout]=fresh [ip_via_trigger]=fresh [web_dead]=fresh
     [storage_missing]=fresh [import_fail]=fresh [help]=fresh [zero_fallback]=status_running
@@ -454,6 +487,9 @@ CASES=(
     status_stopped
     status_missing
     uninstall_yes
+    attach_ok
+    attach_no_adapter
+    attach_missing
     uninstall_confirm
     update_same
     update_newer

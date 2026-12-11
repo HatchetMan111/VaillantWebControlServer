@@ -57,6 +57,7 @@ USE_LATEST=false
 LOCAL_IMAGE=""               # --local-ova <pfad.zip|pfad.ova|pfad.vmdk> (kein Download)
 NO_START=false
 UNINSTALL=false
+ATTACH_USB=false
 UPDATE_CHECK=false
 STATUS_CHECK=false
 FORCE_RECREATE=false
@@ -474,6 +475,7 @@ parse_args() {
             --yes|-y)      ASSUME_YES=true; i=$((i+1)) ;;
             --update)      UPDATE_CHECK=true; i=$((i+1)) ;;
             --uninstall)   UNINSTALL=true; i=$((i+1)) ;;
+            --attach-usb)  ATTACH_USB=true; i=$((i+1)) ;;
             --status)      STATUS_CHECK=true; i=$((i+1)) ;;
             --debug)       set -x; i=$((i+1)) ;;
             --help|-h)     print_help; exit 0 ;;
@@ -508,6 +510,9 @@ Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --i
   --update           Nur prüfen, ob es eine neuere VM-Version gibt
                      (das eigentliche Update läuft IN der Webcontrol-UI!)
   --uninstall        VM stoppen und löschen (inkl. aller Webcontrol-Daten!)
+  --attach-usb       eBUS-USB-Adapter nachträglich an die VM hängen
+                     (erkennt den Adapter, setzt usb0, startet die VM neu –
+                     OHNE Neuinstallation; Einstellungen bleiben erhalten)
   --status           Status anzeigen
   --debug            Vollständiges bash -x-Trace
 
@@ -689,8 +694,8 @@ resolve_usb() {
             warn "  Die VM wird OHNE USB-Passthrough angelegt – das geht nur mit einem"
             warn "  LAN-Adapter (TCP), den du danach in Webcontrol (Settings → EBUSD)"
             warn "  einträgst, z. B.: -d 192.168.1.50:9999  (plain protocol, Ethernet)."
-            warn "  Oder: Adapter jetzt an den PVE-Host stecken und neu starten mit:"
-            warn "    ${ONE_LINER} --force"
+            warn "  Adapter später nachrüsten (ohne Neuinstallation/Datenverlust):"
+            warn "    ${ONE_LINER} --attach-usb"
             return 0
             ;;
         none)
@@ -997,6 +1002,85 @@ do_uninstall() {
 }
 
 # ── Status ─────────────────────────────────────────────────────────────────
+do_attach_usb() {
+    header "🔌 eBUS-USB-Adapter nachträglich an die VM hängen"
+    read_state
+    local vm_id="${VM_ID:-}"
+    if [[ -z "$vm_id" ]]; then
+        vm_id=$(find_vm_id_by_hostname || true)
+    fi
+    if [[ -z "$vm_id" ]]; then
+        warn "Keine VM mit Name '$VM_HOSTNAME' gefunden – nichts anzuhängen."
+        info "Installieren:  ${ONE_LINER}"
+        return 0
+    fi
+    VM_ID="$vm_id"
+    info "VM: $VM_ID ($VM_HOSTNAME)"
+
+    # Adapter erkennen (auto) oder explizit per --usb VID:PID
+    if [[ "$USB_MODE" == "none" ]]; then
+        die "--usb none wurde angegeben – fürs Anhängen --usb auto oder --usb VID:PID nutzen."
+    fi
+    resolve_usb
+    if [[ -z "${USB_ID:-}" ]]; then
+        die "Kein eBUS-USB-Adapter am Host erkannt – nichts anzuhängen.\n  USB-Geräte am Host: $(lsusb 2>/dev/null | head -20 | tr '\n' '; ')\n  Adapter anstecken (z. B. CP2102 10c4:ea60) oder fest vorgeben:  ${ONE_LINER} --attach-usb --usb 10c4:ea60"
+    fi
+
+    # Bereits vorhanden?
+    local existing_usb=""
+    existing_usb=$(qm config "$VM_ID" 2>/dev/null | grep -E '^usb0:' || true)
+    if [[ -n "$existing_usb" ]]; then
+        if [[ "$existing_usb" == *"host=${USB_ID}"* ]]; then
+            ok "USB-Passthrough ist bereits aktiv: $existing_usb"
+            info "Kein Neustart nötig. State wird aktualisiert."
+        else
+            warn "Bestehender usb0-Eintrag wird ersetzt: $existing_usb"
+        fi
+    fi
+
+    if [[ -z "$existing_usb" || "$existing_usb" != *"host=${USB_ID}"* ]]; then
+        qm set "$VM_ID" --usb0 "host=${USB_ID}"
+        ok "USB-Passthrough gesetzt: usb0 host=${USB_ID}"
+        if ! $ASSUME_YES; then
+            local answer=""
+            if ! read -r -t 60 -p "VM $VM_ID jetzt neu starten (USB wird in der VM sichtbar)? (ja/NEIN): " answer; then
+                warn "Keine Antwort (nicht-interaktiv?) – VM wurde NICHT neu gestartet."
+                info "Manuell starten:  qm restart $VM_ID   (danach: ${ONE_LINER} --status)"
+                write_state
+                return 0
+            fi
+            if [[ "$answer" != "ja" ]]; then
+                info "Nicht neu gestartet – bitte später:  qm restart $VM_ID"
+                write_state
+                return 0
+            fi
+        fi
+        info "Starte VM $VM_ID neu (Einstellungen bleiben erhalten) ..."
+        qm restart "$VM_ID"
+    fi
+    write_state
+    verify_vm_started "$VM_ID"
+
+    local vm_ip=""
+    vm_ip=$(find_vm_ip_active "$VM_ID" "${VM_MAC:-}" | tail -1 || true)
+    if [[ -n "$vm_ip" ]]; then
+        if wait_for_webui "$vm_ip"; then
+            ok "Webcontrol läuft wieder: http://${vm_ip}:${WEB_PORT}/"
+        else
+            warn "Web-UI antwortet noch nicht – kurz mit --status prüfen (Boot kann dauern)."
+        fi
+    else
+        warn "Keine IP gefunden – mit --status erneut suchen (aktive Suche läuft dann weiter)."
+    fi
+    echo ""
+    echo -e "  ${CYAN}Nächste Schritte:${NC}"
+    echo "  1. Web-UI öffnen (s. o.) – in Webcontrol muss das EBUSD-Device /dev/ttyUSB0 sein"
+    echo "     (Settings → EBUSD Configuration; Default ist bereits /dev/ttyUSB0)"
+    echo "  2. Settings → Equipment Search ausführen (VRC 700/720 am eBUS wird gefunden)"
+    echo "  3. Status:  ${ONE_LINER} --status"
+    return 0
+}
+
 do_status() {
     header "📊 Status Webcontrol"
     read_state
@@ -1017,6 +1101,10 @@ do_status() {
     cfg=$(qm config "$VM_ID" 2>/dev/null | grep -E '^(bios|efidisk0|usb0|net0):' || true)
     if [[ -n "$cfg" ]]; then
         echo "$cfg" | sed 's/^/Config:     /'
+        if [[ "$cfg" != *"usb0:"* ]]; then
+            warn "Kein USB-Passthrough in der VM – Adapter nachrüsten mit:"
+            warn "  ${ONE_LINER} --attach-usb"
+        fi
     fi
     if [[ -n "${RELEASE_TAG:-}" ]]; then
         echo "Version:    $RELEASE_TAG"
@@ -1056,7 +1144,9 @@ parse_args "$@"
 
 TMP_DIR=$(mktemp -d)
 
-if $UNINSTALL; then
+if $ATTACH_USB; then
+    do_attach_usb
+elif $UNINSTALL; then
     do_uninstall
 elif $UPDATE_CHECK; then
     do_update
