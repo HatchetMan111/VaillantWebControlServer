@@ -61,7 +61,7 @@ seed_vm() {
     echo "qm set $1 --usb0 host=10c4:ea60" > "$HARNESS_STATE/qm-set-$1.args"
     cat > /root/webcontrol-proxmox/state.conf <<EOF
 VM_ID=$1
-VM_HOSTNAME=webcontrol
+VM_HOSTNAME=vaillantEBUS
 RELEASE_TAG=v2026.11.14_VM_image
 VM_STORAGE=local-lvm
 VM_BRIDGE=vmbr0
@@ -80,19 +80,26 @@ seed_preset() {
             ;;
         occupied200)
             printf 'running other 10.0.0.200\n' > "$HARNESS_STATE/vms/200" ;;
-        dup) seed_vm 208 running webcontrol ;;
-        status_running) seed_vm 206 running webcontrol ;;
+        dup) seed_vm 208 running vaillantEBUS ;;
+        status_running) seed_vm 206 running vaillantEBUS ;;
         status_nostate)
             # VM ohne State-Datei: MAC muss aus `qm config` kommen (Realformat)
+            mkdir -p "$HARNESS_STATE/vms"
+            printf 'running vaillantEBUS 10.0.0.42\n' > "$HARNESS_STATE/vms/206"
+            echo "52:54:00:aa:bb:cc" > "$HARNESS_STATE/vms/206.mac"
+            echo "qm set 206 --usb0 host=10c4:ea60" > "$HARNESS_STATE/qm-set-206.args"
+            ;;
+        status_stopped) seed_vm 206 stopped vaillantEBUS ;;
+        uninstall) seed_vm 207 running vaillantEBUS ;;
+        status_legacy)
+            # VM vor der Umbenennung: Name noch "webcontrol", keine State-Datei
             mkdir -p "$HARNESS_STATE/vms"
             printf 'running webcontrol 10.0.0.42\n' > "$HARNESS_STATE/vms/206"
             echo "52:54:00:aa:bb:cc" > "$HARNESS_STATE/vms/206.mac"
             echo "qm set 206 --usb0 host=10c4:ea60" > "$HARNESS_STATE/qm-set-206.args"
             ;;
-        status_stopped) seed_vm 206 stopped webcontrol ;;
-        uninstall) seed_vm 207 running webcontrol ;;
         attach_running)
-            seed_vm 206 running webcontrol
+            seed_vm 206 running vaillantEBUS
             sed -i 's/USB_ID=.*/USB_ID=none/' /root/webcontrol-proxmox/state.conf
             rm -f "$HARNESS_STATE/qm-set-206.args"
             ;;
@@ -115,7 +122,7 @@ case_fresh_install() {
 
     local c s
     c=$(cat "$HARNESS_STATE/qm-create-200.args" 2>/dev/null || echo "")
-    assert_contains "$c" "--name webcontrol" "VM heißt 'webcontrol'"
+    assert_contains "$c" "--name vaillantEBUS" "VM heißt 'vaillantEBUS' (neuer Default)"
     assert_contains "$c" "--bios ovmf" "UEFI/OVMF (SeaBIOS-Falle aus der Hersteller-Doku)"
     assert_contains "$c" "efidisk0 local-lvm:1,efitype=4m" "efidisk angelegt"
     assert_contains "$c" "e1000,bridge=vmbr0,macaddr=52:54:00:" "E1000-Netz wie OVF + feste MAC"
@@ -285,6 +292,14 @@ case_attach_missing() {
     assert_contains "$OUT" "Installieren:" "Install-Hinweis"
 }
 
+case_status_legacy() {
+    # Legacy-Fallback: VM heißt noch "webcontrol" und es gibt keine State-Datei
+    run_installer --status
+    assert_eq "$RC" 0 "Status findet Legacy-VM 'webcontrol' (Fallback)"
+    assert_contains "$OUT" "VM:         206" "Legacy-VM 206 gefunden"
+    assert_contains "$OUT" "Web-UI:    http://10.0.0.42:80/" "Web-UI der Legacy-VM im Status"
+}
+
 case_status_stopped() {
     run_installer --status
     assert_eq "$RC" 0 "Status-Exit-Code 0 (VM gestoppt)"
@@ -419,7 +434,7 @@ declare -A PRESETS=(
     [fresh_install]=fresh [zip_sha_mismatch]=fresh [fresh_no_usb]=fresh
     [usb_none_flag]=fresh [usb_explicit]=fresh [local_ova]=fresh [cached_image]=cached
     [id_skip]=occupied200 [dup_hostname]=dup [force_recreate]=dup
-    [status_running]=status_running [status_nostate]=status_nostate [status_active]=status_nostate [status_stopped]=status_stopped
+    [status_running]=status_running [status_nostate]=status_nostate [status_active]=status_nostate [status_legacy]=status_legacy [status_stopped]=status_stopped
     [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall [attach_ok]=attach_running [attach_no_adapter]=attach_running [attach_missing]=fresh
     [update_same]=status_running [update_newer]=status_running
     [update_missing]=fresh [ip_timeout]=fresh [ip_via_trigger]=fresh [web_dead]=fresh
@@ -483,6 +498,7 @@ CASES=(
     force_recreate
     status_running
     status_nostate
+    status_legacy
     status_active
     status_stopped
     status_missing

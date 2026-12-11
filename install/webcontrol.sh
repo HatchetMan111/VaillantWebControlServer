@@ -41,7 +41,7 @@ REPO_OWNER="HatchetMan111"
 REPO_NAME="VaillantWebControlServer"
 VM_ID=""                     # leer = automatisch nächste freie ID (qm+pct)
 ID_SCAN_START=200
-VM_HOSTNAME="webcontrol"
+VM_HOSTNAME="vaillantEBUS"   # VM-Name (Gast-Hostname des Images bleibt unberührt)
 VM_STORAGE="local-lvm"
 VM_CORES=2
 VM_MEMORY=4096               # MB (Minimum 2048, empfohlen 4096 lt. Hersteller)
@@ -150,10 +150,20 @@ find_free_id() {
 
 find_vm_id_by_hostname() {
     # qm list: Spalten VMID Name Status … – Name ist Feld 2.
-    local found=""
-    found=$(qm list 2>/dev/null | awk -v h="$VM_HOSTNAME" \
-        '$2==h {print $1; exit}' || true)
-    echo "$found"
+    # Fallback auf den Legacy-Namen "webcontrol": VMs aus Installationen vor
+    # der Umbenennung auf vaillantEBUS (Live-VM 204) müssen per --status /
+    # --attach-usb weiter gefunden werden, auch ohne State-Datei.
+    local h="" found=""
+    for h in "$VM_HOSTNAME" "webcontrol"; do
+        found=$(qm list 2>/dev/null | awk -v h="$h" \
+            '$2==h {print $1; exit}' || true)
+        if [[ -n "$found" ]]; then
+            echo "$found"
+            return 0
+        fi
+    done
+    echo ""
+    return 0
 }
 
 vm_mac_from_config() {
@@ -492,7 +502,7 @@ Installation:   bash -c "\$(wget -qLO - https://raw.githubusercontent.com/${REPO
 
 Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --id 210):
   --id ID            VM-ID (Default: nächste freie ab 200, CTs+VMs)
-  --hostname NAME    VM-Name (Default: webcontrol)
+  --hostname NAME    VM-Name (Default: vaillantEBUS)
   --storage NAME     Storage für Disk + efidisk (Default: local-lvm)
   --cores N          vCPUs (Default: 2)
   --memory MB        RAM (Default: 4096, Minimum 2048)
@@ -790,8 +800,9 @@ do_install() {
 
     # Bereits vorhanden? (Name-Spalte bei `qm list` ist Feld 2)
     local all_ids existing
+    # Auch Legacy-Name "webcontrol" mitzählen (VMs vor der Umbenennung)
     all_ids=$(qm list 2>/dev/null | awk -v h="$VM_HOSTNAME" \
-                '$2==h {print $1}' | tr '\n' ' ' | sed 's/ $//')
+                '$2==h || $2=="webcontrol" {print $1}' | tr '\n' ' ' | sed 's/ $//')
     if [[ -n "$all_ids" ]]; then
         existing=${all_ids%% *}
         if [[ "$all_ids" == *" "* ]]; then
