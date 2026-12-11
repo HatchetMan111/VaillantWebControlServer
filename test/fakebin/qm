@@ -71,7 +71,8 @@ case "$cmd" in
         echo "bios: ovmf"
         echo "efidisk0: local-lvm:vm-${id}-disk-9,efitype=4m,size=1M"
         mac=$(cat "$STATE/vms/$id.mac" 2>/dev/null || echo "52:54:00:aa:bb:cc")
-        echo "net0: e1000,bridge=vmbr0,macaddr=${mac},firewall=0"
+        # Echtes `qm config`-Format (Live 2026-12-11): e1000=<MAC>, NICHT macaddr=
+        echo "net0: e1000=${mac},bridge=vmbr0,firewall=0"
         echo "sata0: local-lvm:vm-${id}-disk-0"
         [[ -f "$STATE/vms/$id.unused" ]] && echo "unused0: $(cat "$STATE/vms/$id.unused")"
         if grep -q -- "--usb0" "$STATE/qm-set-$id.args" 2>/dev/null; then

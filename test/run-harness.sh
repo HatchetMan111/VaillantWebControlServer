@@ -82,6 +82,13 @@ seed_preset() {
             printf 'running other 10.0.0.200\n' > "$HARNESS_STATE/vms/200" ;;
         dup) seed_vm 208 running webcontrol ;;
         status_running) seed_vm 206 running webcontrol ;;
+        status_nostate)
+            # VM ohne State-Datei: MAC muss aus `qm config` kommen (Realformat)
+            mkdir -p "$HARNESS_STATE/vms"
+            printf 'running webcontrol 10.0.0.42\n' > "$HARNESS_STATE/vms/206"
+            echo "52:54:00:aa:bb:cc" > "$HARNESS_STATE/vms/206.mac"
+            echo "qm set 206 --usb0 host=10c4:ea60" > "$HARNESS_STATE/qm-set-206.args"
+            ;;
         status_stopped) seed_vm 206 stopped webcontrol ;;
         uninstall) seed_vm 207 running webcontrol ;;
         *)
@@ -230,6 +237,21 @@ case_status_running() {
     assert_contains "$OUT" "bios: ovmf" "UEFI in der Config-Anzeige"
 }
 
+case_status_nostate() {
+    run_installer --status
+    assert_eq "$RC" 0 "Status ohne State-Datei"
+    assert_contains "$OUT" "MAC:        52:54:00:aa:bb:cc" "MAC aus qm config geparst (e1000=<MAC>-Format)"
+    assert_contains "$OUT" "Web-UI:    http://10.0.0.42:80/" "IP gefunden ohne State"
+}
+
+case_status_active() {
+    export HARNESS_IP="" HARNESS_PING_REVEALS=1
+    run_installer --status
+    assert_eq "$RC" 0 "Status mit aktiver IP-Suche"
+    assert_contains "$OUT" "Aktive IP-Suche" "Status sucht aktiv (Broadcast-Trigger)"
+    assert_contains "$OUT" "Web-UI:    http://10.0.0.42:80/" "IP im Status nach Trigger gefunden"
+}
+
 case_status_stopped() {
     run_installer --status
     assert_eq "$RC" 0 "Status-Exit-Code 0 (VM gestoppt)"
@@ -364,7 +386,7 @@ declare -A PRESETS=(
     [fresh_install]=fresh [zip_sha_mismatch]=fresh [fresh_no_usb]=fresh
     [usb_none_flag]=fresh [usb_explicit]=fresh [local_ova]=fresh [cached_image]=cached
     [id_skip]=occupied200 [dup_hostname]=dup [force_recreate]=dup
-    [status_running]=status_running [status_stopped]=status_stopped
+    [status_running]=status_running [status_nostate]=status_nostate [status_active]=status_nostate [status_stopped]=status_stopped
     [status_missing]=fresh [uninstall_yes]=uninstall [uninstall_confirm]=uninstall
     [update_same]=status_running [update_newer]=status_running
     [update_missing]=fresh [ip_timeout]=fresh [ip_via_trigger]=fresh [web_dead]=fresh
@@ -427,6 +449,8 @@ CASES=(
     dup_hostname
     force_recreate
     status_running
+    status_nostate
+    status_active
     status_stopped
     status_missing
     uninstall_yes

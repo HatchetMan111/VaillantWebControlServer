@@ -156,10 +156,13 @@ find_vm_id_by_hostname() {
 }
 
 vm_mac_from_config() {
-    # MAC aus der VM-Konfig: net0: virtio,bridge=vmbr0,macaddr=52:54:00:…
+    # MAC aus der VM-Konfig. Echtformat von `qm config` (Live 2026-12-11):
+    #   net0: e1000=52:54:00:6a:0d:5d,bridge=vmbr0,firewall=0
+    # (NICHT macaddr=... – das ist nur die Eingabe-Syntax von qm create/set.)
     local id="$1" mac=""
     mac=$(qm config "$id" 2>/dev/null \
-        | sed -n 's/^net0:.*macaddr=\([0-9A-Fa-f:]\{17\}\).*/\1/p' | head -1 || true)
+        | sed -n -e 's/^net0:.*macaddr=\([0-9A-Fa-f:]\{17\}\).*/\1/p' \
+               -e 's/^net0: [^,=]*=\([0-9A-Fa-f:]\{17\}\).*/\1/p' | head -1 || true)
     echo "$mac"
 }
 
@@ -336,6 +339,28 @@ wait_for_vm_ip() {
         fi
         sleep 2
     done
+}
+
+find_vm_ip_active() {
+    # Einmalige aktive Suche (für --status): passiv → Broadcast-Trigger →
+    # Subnetz-Sweep. Gibt die IP auf stdout aus (Fortschritt nach >&2).
+    local id="$1" mac="$2" ip=""
+    ip=$(get_vm_ip "$id" "$mac")
+    if [[ -n "$ip" ]]; then
+        echo "$ip"
+        return 0
+    fi
+    info "Aktive IP-Suche: Broadcast-Ping über $VM_BRIDGE ..." >&2
+    trigger_broadcast_ping
+    ip=$(get_vm_ip "$id" "$mac")
+    if [[ -n "$ip" ]]; then
+        echo "$ip"
+        return 0
+    fi
+    sweep_bridge_subnet
+    ip=$(get_vm_ip "$id" "$mac")
+    echo "$ip"
+    return 0
 }
 
 wait_for_webui() {
@@ -1004,7 +1029,7 @@ do_status() {
     fi
 
     local ip code
-    ip=$(get_vm_ip "$VM_ID" "${VM_MAC:-}")
+    ip=$(find_vm_ip_active "$VM_ID" "${VM_MAC:-}")
     if [[ -z "$ip" ]]; then
         warn "VM läuft, aber IP nicht ermittelt (Guest-Agent/ARP leer)."
         info "Console: PVE-GUI → VM $VM_ID → Console"
